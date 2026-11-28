@@ -55,49 +55,113 @@ function merge_prs() {
 
   local prs
   local pr
+  local pr_json
+  local pr_author
+  local pr_head
+  local pr_base
+  local pr_branch
+  local pr_title
+  local pr_update
+  local pr_mergeable
+  local pr_merge_state
+  local package_shortname
+  local package_version
   local review_decision
   local status_check_rollup
   local status_check_ok
   local status_check_total
+  local status_check
+  local status_check_name
 
-  prs=$(gh pr list --json number | jq '.[].number')
+  # gh pr list only returns 30 pull requests by default.
+  prs=$(gh pr list --limit 1000 --json number | jq '.[].number')
   if [ "${prs}" = "" ]; then
     return
   fi
 
   for pr in ${prs}; do
-    pr_author=$(gh pr view "${pr}" --json 'author' | jq -r '.author.login')
-    if ! [ "${pr_author}" = "${gh_username}" ] && ! [ "${pr_author}" = "dependabot" ] && ! [ "${pr_author}" = "jonaski" ] ; then
+    # Get everything in one request, so the checks below are for the same head commit that is merged.
+    pr_json=$(gh pr view "${pr}" --json 'author,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,title')
+    if [ $? -ne 0 ] || [ "${pr_json}" = "" ]; then
+      error "Could not get pull request ${pr}."
       continue
     fi
-    if ! [ "$(gh pr view "${pr}" --json 'isDraft' | jq '.isDraft')" = "false" ]; then
+    pr_head=$(echo "${pr_json}" | jq -r '.headRefOid')
+    if [ "${pr_head}" = "" ] || [ "${pr_head}" = "null" ]; then
+      status "Skipping pull request ${pr}: could not get head commit."
       continue
     fi
-    if ! [ "$(gh pr view "${pr}" --json 'mergeable' | jq -r '.mergeable')" = "MERGEABLE" ]; then
+    pr_base=$(echo "${pr_json}" | jq -r '.baseRefName')
+    if ! [ "${pr_base}" = "master" ]; then
+      status "Skipping pull request ${pr}: base branch is ${pr_base}, not master."
       continue
     fi
-    if ! [ "$(gh pr view "${pr}" --json 'mergeStateStatus' | jq -r '.mergeStateStatus')" = "CLEAN" ]; then
+    # Only merge dependency updates, from dependabot or created by update_package.
+    pr_author=$(echo "${pr_json}" | jq -r '.author.login')
+    pr_branch=$(echo "${pr_json}" | jq -r '.headRefName')
+    pr_title=$(echo "${pr_json}" | jq -r '.title')
+    pr_update=0
+    # gh reports dependabot as app/dependabot.
+    if [ "${pr_author}" = "app/dependabot" ]; then
+      if [[ "${pr_branch}" == dependabot/* ]]; then
+        pr_update=1
+      fi
+    elif [ "${pr_author}" = "${gh_username}" ] || [ "${pr_author}" = "jonaski" ]; then
+      # update_package creates the branch <package>_<version with dots replaced by underscores> with the title "Update <package> to <version>".
+      if [[ "${pr_title}" =~ ^Update\ ([^ ]+)\ to\ ([^ ]+)$ ]]; then
+        package_shortname="${BASH_REMATCH[1]}"
+        package_version="${BASH_REMATCH[2]}"
+        if [ "${pr_branch}" = "${package_shortname}_${package_version//./_}" ] && { [ "${package_shortname}" = "qt6" ] || [ -f "src/${package_shortname}.mk" ]; }; then
+          pr_update=1
+        fi
+      fi
+    fi
+    if ! [ "${pr_update}" = "1" ]; then
+      status "Skipping pull request ${pr}: not a dependency update (author ${pr_author}, branch ${pr_branch})."
       continue
     fi
-    review_decision=$(gh pr view "${pr}" --json 'reviewDecision' | jq -r '.reviewDecision')
+    if ! [ "$(echo "${pr_json}" | jq '.isDraft')" = "false" ]; then
+      status "Skipping pull request ${pr}: draft."
+      continue
+    fi
+    pr_mergeable=$(echo "${pr_json}" | jq -r '.mergeable')
+    if ! [ "${pr_mergeable}" = "MERGEABLE" ]; then
+      status "Skipping pull request ${pr}: mergeable is ${pr_mergeable}."
+      continue
+    fi
+    pr_merge_state=$(echo "${pr_json}" | jq -r '.mergeStateStatus')
+    if ! [ "${pr_merge_state}" = "CLEAN" ]; then
+      status "Skipping pull request ${pr}: merge state is ${pr_merge_state}."
+      continue
+    fi
+    review_decision=$(echo "${pr_json}" | jq -r '.reviewDecision')
     if [ ! "${review_decision}" = "" ] && [ ! "${review_decision}" = "APPROVED" ] ; then
+      status "Skipping pull request ${pr}: review decision is ${review_decision}."
       continue
     fi
-    status_check_rollup=$(gh pr view "${pr}" --json 'statusCheckRollup')
+    status_check_rollup="${pr_json}"
     status_check_ok="1"
     status_check_total=$(echo "${status_check_rollup}" | jq '.statusCheckRollup | length')
+    # A new pull request can be clean before the checks are registered, so don't merge without any checks.
+    if [ "${status_check_total}" = "" ] || [ "${status_check_total}" = "0" ]; then
+      status "Skipping pull request ${pr}: no status checks."
+      continue
+    fi
     for ((i = 0; i < status_check_total; i++)); do
-      status_check=$(echo "${status_check_rollup}" | jq -r ".statusCheckRollup[${i}].status")
-      if ! [ "${status_check}" = "COMPLETED" ]; then
+      # Use the conclusion of completed check runs, legacy commit statuses have a state instead.
+      status_check=$(echo "${status_check_rollup}" | jq -r ".statusCheckRollup[${i}] | if .__typename == \"StatusContext\" then .state elif .status == \"COMPLETED\" then .conclusion else .status end")
+      if ! [ "${status_check}" = "SUCCESS" ] && ! [ "${status_check}" = "NEUTRAL" ] && ! [ "${status_check}" = "SKIPPED" ]; then
         status_check_ok=0
+        status_check_name=$(echo "${status_check_rollup}" | jq -r ".statusCheckRollup[${i}] | .name // .context")
         break
       fi
     done
     if ! [ "${status_check_ok}" = "1" ]; then
+      status "Skipping pull request ${pr}: status check ${status_check_name} is ${status_check}."
       continue
     fi
     status "Merging pull request ${pr}."
-    gh pr merge -dr "${pr}"
+    gh pr merge -dr --match-head-commit "${pr_head}" "${pr}"
   done
 
 }
