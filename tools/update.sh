@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 #  STRAWBERRY MXE GITHUB ACTION UPDATE SCRIPT
-#  Copyright (C) 2022 Jonas Kvinge
+#  Copyright (C) 2022-2026 Jonas Kvinge
 #
 #  This program is free software: you can redistribute it and/or modify
 #  it under the terms of the GNU General Public License as published by
@@ -45,7 +45,7 @@ function update_repo() {
 
   git pull origin master --rebase >/dev/null 2>&1
   if [ $? -ne 0 ]; then
-    error "Could not pull with rebase ."
+    error "Could not pull with rebase."
     exit 1
   fi
 
@@ -168,6 +168,11 @@ function merge_prs() {
 
 function update_packages() {
 
+  local package_files
+  local package_file
+  local package_name
+  local failed=0
+
   make update
   #if [ $? -ne 0 ]; then
   #  echo "make update failed :("
@@ -196,17 +201,20 @@ function update_packages() {
       continue
     fi
 
-    update_package "${package_file}"
+    update_package "${package_file}" || failed=1
 
     if ! [ "$(git branch | head -1 | cut -d ' ' -f2)" = "master" ]; then
       git checkout master >/dev/null 2>&1
       if [ $? -ne 0 ]; then
         error "Could not checkout master branch."
-        return
+        return 1
       fi
     fi
 
   done
+
+  # Fail after checking all packages, so a broken update doesn't go unnoticed.
+  return ${failed}
 
 }
 
@@ -218,19 +226,31 @@ function update_package() {
   local package_branch
   local package_shortname
   local package_files
+  local pr_count
+  local pr_mergeable
+  local branch_head
 
   package_file="${1}"
 
   package_name=$(grep '^PKG\s*:= ' "${package_file}" | sed -e 's/^PKG\s*:= \(.*\)/\1/' || exit 1)
   if [ "${package_name}" = "" ]; then
     error "Could not get package name for ${package_file}"
-    return
+    git checkout "${package_file}"
+    return 1
   fi
 
   package_version=$(grep '$(PKG)_VERSION\s\+:=\s\+' "${package_file}" | sed -e 's/^\$(PKG)_VERSION\s\+:=\s\+\(.*\)/\1/' || exit 1)
   if [ "${package_version}" = "" ]; then
     error "Could not get package version for ${package_file}"
-    return
+    git checkout "${package_file}"
+    return 1
+  fi
+
+  # The version is used in git and gh commands, so don't allow anything else than a plain version or commit.
+  if ! [[ "${package_version}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+    error "Invalid version for ${package_name}: ${package_version}"
+    git checkout "${package_file}"
+    return 1
   fi
 
   # Make sure we have a checksum, otherwise the update failed.
@@ -238,7 +258,7 @@ function update_package() {
   if [ $? -eq 0 ]; then
     error "Skipping ${package_name} (${package_file}), invalid checksum."
     git checkout "${package_file}"
-    return
+    return 1
   fi
 
   if [ "${package_name}" = "qt6-qtbase" ]; then
@@ -254,25 +274,102 @@ function update_package() {
 
   package_branch="${package_shortname}_$(echo ${package_version} | sed 's/\./_/g')"
 
-  git branch | grep "${package_branch}" >/dev/null 2>&1
-  if [ $? -eq 0 ]; then
-    status "Skipping ${package_shortname} (${package_files}), branch for version ${package_version} already exists."
+  # Check all pull requests first, closed ones too, so an update that was closed on purpose isn't pushed or opened again.
+  pr_count=$(gh pr list --repo "${repo}" --head "${package_branch}" --state all --json number --jq 'length')
+  if [ $? -ne 0 ] || [ "${pr_count}" = "" ]; then
+    error "Could not list pull requests for ${package_branch}."
     git checkout ${package_files}
-    return
+    return 1
   fi
 
-  status "${package_shortname}: ${package_version}"
-  git checkout -b "${package_branch}" || exit 1
-  git add ${package_files} || exit 1
-  git commit -m "Update ${package_shortname}" ${package_files} || exit 1
-  git push origin "${package_branch}" || exit 1
-  gh pr create --repo "${repo}" --head "${package_branch}" --base "master" --title "Update ${package_shortname} to ${package_version}" --body "Update ${package_shortname} to ${package_version}" || exit 1
-  if ! [ "$(git branch | head -1 | cut -d ' ' -f2)" = "master" ]; then
-    git checkout master >/dev/null 2>&1
-    if [ $? -ne 0 ]; then
-      error "Could not checkout master branch."
-      exit 1
+  if [ "${pr_count}" = "0" ]; then
+    # Check the remote, the branch can exist without a pull request if creating the pull request failed in an earlier run.
+    if ! git ls-remote --exit-code --heads origin "${package_branch}" >/dev/null 2>&1; then
+      # A local branch that was never pushed can have commits that would be lost, so leave it alone.
+      if git show-ref --verify --quiet "refs/heads/${package_branch}"; then
+        error "${package_branch} exists locally but not on origin, it needs to be pushed or deleted manually."
+        git checkout ${package_files}
+        return 1
+      fi
+      status "${package_shortname}: updating to ${package_version}..."
+      push_update_branch -b || exit 1
+    else
+      git checkout ${package_files}
     fi
+    gh pr create --repo "${repo}" --head "${package_branch}" --base "master" --title "Update ${package_shortname} to ${package_version}" --body "Update ${package_shortname} to ${package_version}" || exit 1
+    return 0
+  fi
+
+  # An open update pull request conflicts when master changed the same line, for example when an update to an earlier version was merged.
+  # Recreate the branch from master so it can still be merged.
+  pr_mergeable=$(gh pr list --repo "${repo}" --head "${package_branch}" --state open --json mergeable --jq '.[0].mergeable // ""')
+  if ! [ "${pr_mergeable}" = "CONFLICTING" ]; then
+    status "Skipping ${package_shortname} (${package_files}), pull request for version ${package_version} already exists."
+    git checkout ${package_files}
+    return 0
+  fi
+
+  # Only recreate branches with just the generated commit and changes, so commits and edits added by hand aren't lost.
+  git fetch origin "${package_branch}" >/dev/null 2>&1 || exit 1
+  branch_head=$(git rev-parse "origin/${package_branch}") || exit 1
+  # The local branch is reset too, so it can't have commits that aren't on origin.
+  if git show-ref --verify --quiet "refs/heads/${package_branch}" && ! [ "$(git rev-parse "refs/heads/${package_branch}")" = "${branch_head}" ]; then
+    error "${package_branch} conflicts with master and differs locally from origin, it needs to be resolved manually."
+    git checkout ${package_files}
+    return 1
+  fi
+  if ! update_branch_is_generated "${branch_head}"; then
+    error "${package_branch} conflicts with master and has other changes, it needs to be resolved manually."
+    git checkout ${package_files}
+    return 1
+  fi
+  status "${package_shortname}: recreating ${package_branch} from master..."
+  # Only overwrite the commit that was checked.
+  push_update_branch -B "--force-with-lease=${package_branch}:${branch_head}" || exit 1
+
+}
+
+# Uses the variables from update_package.
+# Checks that the branch only has the generated commit, and that it only changes the version and checksum lines that make update sets, so edits added by hand aren't lost when it's recreated.
+function update_branch_is_generated() {
+
+  local branch_head
+  local merge_base
+  local file
+
+  branch_head="${1}"
+
+  [ "$(git rev-list --count "origin/master..${branch_head}")" = "1" ] || return 1
+  [ "$(git log -1 --format=%s "${branch_head}")" = "Update ${package_shortname}" ] || return 1
+
+  merge_base=$(git merge-base origin/master "${branch_head}") || return 1
+
+  for file in $(git diff --name-only "${merge_base}" "${branch_head}"); do
+    [[ "${file}" == src/*.mk ]] || return 1
+  done
+
+  # Ignore the file headers, all other added and removed lines must be version or checksum lines.
+  git diff --unified=0 "${merge_base}" "${branch_head}" | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- ' | grep -v -E '^[-+][^ ]*_(VERSION|CHECKSUM) *:=' >/dev/null && return 1
+
+  return 0
+
+}
+
+# Uses the variables from update_package.
+# The first argument is the checkout option, -b for a new branch or -B to recreate a checked branch, the rest are passed to git push.
+function push_update_branch() {
+
+  local checkout_option
+
+  checkout_option="${1}"
+  shift
+
+  git checkout "${checkout_option}" "${package_branch}" || return 1
+  git add ${package_files} || return 1
+  git commit -m "Update ${package_shortname}" ${package_files} || return 1
+  git push "$@" origin "${package_branch}" || return 1
+  if ! [ "$(git branch | head -1 | cut -d ' ' -f2)" = "master" ]; then
+    git checkout master >/dev/null 2>&1 || return 1
   fi
 
 }
@@ -328,7 +425,8 @@ if ! [ -f "${dir}/../Makefile" ]; then
   exit 1
 fi
 
-repodir="$(dirname "${dir}")"
+# Resolve to an absolute path, dirname of . is still . when run from the tools directory.
+repodir="$(cd "${dir}/.." && pwd)"
 
 if ! [ -d "${repodir}" ]; then
   error "Missing ${repodir}."
@@ -341,7 +439,10 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
-repo=$(git config --get remote.origin.url | cut -d ':' -f 2 | sed 's/\.git$//g')
+repo="${GITHUB_REPOSITORY}"
+if [ "${repo}" = "" ]; then
+  repo=$(git config --get remote.origin.url | sed 's,^https://github\.com/,,g' | sed 's,^git@github\.com:,,g' | sed 's/\.git$//g')
+fi
 if [ "${repo}" = "" ]; then
   error "Could not get repo name."
   exit 1
@@ -359,7 +460,10 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
-gh_username=$(sed -n 's,^[ ]*user: \(.*\)$,\1,p' ~/.config/gh/hosts.yml)
+gh_username=$(gh api user --jq '.login' 2>/dev/null)
+if [ "${gh_username}" = "" ] && [ -f ~/.config/gh/hosts.yml ]; then
+  gh_username=$(sed -n 's,^[ ]*user: \(.*\)$,\1,p' ~/.config/gh/hosts.yml | head -1)
+fi
 if [ "${gh_username}" = "" ]; then
   error "Missing GitHub username."
   exit 1
@@ -370,7 +474,10 @@ merge_prs
 
 update_repo
 update_packages
+failed=$?
 
 update_repo
 
 cleanup
+
+exit ${failed}
