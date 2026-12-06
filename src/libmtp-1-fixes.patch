@@ -1,0 +1,14 @@
+diff --git a/src/ptp.h b/src/ptp.h
+index 992537c..c491178 100644
+--- a/src/ptp.h
++++ b/src/ptp.h
+@@ -29,6 +29,9 @@
+ #if defined(HAVE_ICONV) && defined(HAVE_LANGINFO_H)
+ #include <iconv.h>
+ #endif
++#ifdef _WIN32
++#  include <winsock2.h>
++#endif
+ #include "gphoto2-endian.h"
+ #include "device-flags.h"
+ 
