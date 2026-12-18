@@ -3,8 +3,8 @@
 PKG             := directx-headers
 $(PKG)_WEBSITE  := https://github.com/microsoft/DirectX-Headers
 $(PKG)_DESCR    := DirectX-Headers
-$(PKG)_VERSION  := 1.620.2
-$(PKG)_CHECKSUM := 2b916ef1be5db35313f56d60499274fed39db37b54a1f0befa8aa49041c14855
+$(PKG)_VERSION  := 1.621.0
+$(PKG)_CHECKSUM := fbf062d3ab260a94661bbeb1309701061bb1c0e6017f7708f91a1b9a0812980b
 $(PKG)_GH_CONF  := microsoft/DirectX-Headers/releases/latest, v
 $(PKG)_DEPS     := cc meson-conf
 
