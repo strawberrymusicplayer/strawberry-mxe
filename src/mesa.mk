@@ -3,8 +3,8 @@
 PKG             := mesa
 $(PKG)_WEBSITE  := https://mesa3d.org
 $(PKG)_DESCR    := The Mesa 3D Graphics Library
-$(PKG)_VERSION  := 26.3.2
-$(PKG)_CHECKSUM := a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d
+$(PKG)_VERSION  := 26.3.3
+$(PKG)_CHECKSUM := 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025
 $(PKG)_SUBDIR   := mesa-$($(PKG)_VERSION)
 $(PKG)_FILE     := mesa-$($(PKG)_VERSION).tar.xz
 $(PKG)_URL      := https://archive.mesa3d.org/$($(PKG)_FILE)
