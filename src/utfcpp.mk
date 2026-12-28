@@ -4,8 +4,8 @@ PKG             := utfcpp
 $(PKG)_WEBSITE  := https://github.com/nemtrif/utfcpp
 $(PKG)_DESCR    := UTF-8 with C++ in a Portable Way
 $(PKG)_IGNORE   :=
-$(PKG)_VERSION  := 5.0.1
-$(PKG)_CHECKSUM := e9f2bf7fa5f6a0729cbdb9084658951a05016962c223924b956b1f0f1f607942
+$(PKG)_VERSION  := 5.0.2
+$(PKG)_CHECKSUM := 604220addebc0728d1b63b5c9669a8eaadecfc9a87dd2fb1766d90328cd634e8
 $(PKG)_GH_CONF  := nemtrif/utfcpp/releases/latest, v
 $(PKG)_DEPS     := cc
 
