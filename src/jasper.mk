@@ -4,8 +4,8 @@ PKG             := jasper
 $(PKG)_WEBSITE  := https://ece.engr.uvic.ca/~frodo/jasper/
 $(PKG)_DESCR    := JasPer Image Coding Toolkit
 $(PKG)_IGNORE   :=
-$(PKG)_VERSION  := 4.3.0
-$(PKG)_CHECKSUM := c76b4c08da4205476e3719a79540ac0408c35e5766121fa31041bcff4f05881b
+$(PKG)_VERSION  := 4.3.1
+$(PKG)_CHECKSUM := 7024ef478b3fab60895e949205d0461521383279c99a1217ab89cdadfec33d0d
 $(PKG)_GH_CONF  := jasper-software/jasper/releases, version-
 $(PKG)_DEPS     := cc jpeg
 
